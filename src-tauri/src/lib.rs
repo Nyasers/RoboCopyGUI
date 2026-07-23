@@ -123,10 +123,13 @@ fn pipe_lines<R: Read + Send + 'static>(
 ) {
     let mut buf = Vec::new();
     for byte in BufReader::new(reader).bytes().flatten() {
-        buf.push(byte);
-        if byte == b'\n' {
-            emit_line(&buf, event, app, file);
-            buf.clear();
+        if byte == b'\r' || byte == b'\n' {
+            if !buf.is_empty() {
+                emit_line(&buf, event, app, file);
+                buf.clear();
+            }
+        } else {
+            buf.push(byte);
         }
     }
     if !buf.is_empty() {

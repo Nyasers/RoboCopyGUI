@@ -23,6 +23,59 @@ const exitCode = ref<number | null>(null);
 const logPath = ref<string | null>(null);
 const scrollRef = ref<HTMLElement | null>(null);
 
+// enhanced UI state
+const currentFile = ref("");
+const currentPercent = ref(0);
+const showRawLog = ref(false);
+
+interface RoboSummary {
+  dirs_total: number;
+  dirs_copied: number;
+  files_total: number;
+  files_copied: number;
+  bytes_total: string;
+  speed: string;
+}
+
+const summary = ref<RoboSummary | null>(null);
+
+function parseLine(line: string) {
+  // 文件行: "新文件 xxx.jar"
+  const fileMatch = line.match(/^\s*新文件\s+[\d.]+\s*[BkKmMgGtT]?\s+(.+)$/);
+  if (fileMatch) {
+    currentFile.value = fileMatch[1].trim();
+  }
+  // 目录行只更新路径不重置文件名
+
+  // 百分比行: " 16.0%" 或 "100%"
+  const pctMatch = line.match(/^\s*(\d{1,3}(?:\.\d)?)%\s*$/);
+  if (pctMatch) {
+    currentPercent.value = parseFloat(pctMatch[1]);
+  }
+}
+
+function parseSummary(lines: string[]) {
+  // 从日志末尾解析统计表
+  // 格式: "目录:       326       325         1         0         0         0"
+  const s: RoboSummary = {
+    dirs_total: 0, dirs_copied: 0,
+    files_total: 0, files_copied: 0,
+    bytes_total: "", speed: "",
+  };
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i];
+    const dirs = l.match(/^\s*目录:\s+(\d+)\s+(\d+)/);
+    if (dirs) { s.dirs_total = +dirs[1]; s.dirs_copied = +dirs[2]; continue; }
+    const files = l.match(/^\s*文件:\s+(\d+)\s+(\d+)/);
+    if (files) { s.files_total = +files[1]; s.files_copied = +files[2]; continue; }
+    const bytes = l.match(/^\s*字节:\s+([\d.]+\s*[a-zA-Z]+)\s+([\d.]+\s*[a-zA-Z]+)/);
+    if (bytes) { s.bytes_total = bytes[1]; continue; }
+    const spd = l.match(/^\s*速度:\s+([\d.,]+\s*[\S]+)/);
+    if (spd) { s.speed = spd[1]; continue; }
+  }
+  summary.value = s;
+}
+
 async function pickDir(label: string): Promise<string> {
   const dir = await open({
     directory: true,
@@ -109,6 +162,10 @@ function appendLog(line: string) {
   });
 }
 
+function cleanup(listeners: (() => void)[]) {
+  listeners.forEach((fn) => fn());
+}
+
 async function execute() {
   if (!srcDir.value || !dstDir.value || running.value) return;
 
@@ -116,9 +173,15 @@ async function execute() {
   exitCode.value = null;
   logs.value = [];
 
+  summary.value = null;
+  currentFile.value = "";
+  currentPercent.value = 0;
+  showRawLog.value = false;
+
   // 注册事件监听器
   const unlistenStdout = await listen<string>("robocopy-stdout", (ev) => {
     appendLog(ev.payload);
+    parseLine(ev.payload);
   });
   const unlistenStderr = await listen<string>("robocopy-stderr", (ev) => {
     appendLog(ev.payload);
@@ -126,30 +189,32 @@ async function execute() {
   const unlistenLogPath = await listen<string>("robocopy-logpath", (ev) => {
     logPath.value = ev.payload;
   });
-  // 监听退出码事件（Rust 后台线程执行完毕后发射）
+
+  // 退出码事件——进程结束，清理监听器
   const unlistenExit = await listen<number>("robocopy-exit", (ev) => {
     exitCode.value = ev.payload;
+    parseSummary(logs.value);
+    cleanup([unlistenStdout, unlistenStderr, unlistenLogPath, unlistenExit]);
+    running.value = false;
   });
 
   try {
     if (srcDir.value === dstDir.value) {
       appendLog("[错误] 源目录和目标目录不能相同");
       exitCode.value = 16;
+      cleanup([unlistenStdout, unlistenStderr, unlistenLogPath, unlistenExit]);
+      running.value = false;
       return;
     }
 
     const args = buildArgs();
-    // async command 立即返回，退出码通过 robocopy-exit 事件传递
+    // async command 立即返回，后台执行
     await invoke("run_robocopy", { args });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     appendLog(`[错误] ${msg}`);
     exitCode.value = -1;
-  } finally {
-    unlistenStdout();
-    unlistenStderr();
-    unlistenLogPath();
-    unlistenExit();
+    cleanup([unlistenStdout, unlistenStderr, unlistenLogPath, unlistenExit]);
     running.value = false;
   }
 }
@@ -315,28 +380,41 @@ function exitCodeColor(code: number): string {
         </button>
       </div>
 
-      <!-- 日志输出 -->
-      <section v-if="logs.length || running" class="section log-section">
-        <h2 class="section-title">输出日志</h2>
-        <div class="log-scroll" ref="scrollRef">
-          <div
-            v-for="(line, i) in logs"
-            :key="i"
-            :class="['log-line', {
-              'log-error': line.startsWith('[错误]'),
-              'log-started': line.startsWith('  Started'),
-              'log-ended': line.startsWith('   Ended'),
-            }]"
-          >
-            {{ line }}
+      <!-- 进度显示 -->
+      <section v-if="running" class="section progress-section">
+        <h2 class="section-title">执行中</h2>
+        <div class="current-file" v-if="currentFile">{{ currentFile }}</div>
+        <div class="progress-bar-track">
+          <div class="progress-bar-fill" :style="{ width: currentPercent + '%' }"></div>
+        </div>
+        <div class="progress-label">{{ currentPercent }}%</div>
+      </section>
+
+      <!-- 统计面板 -->
+      <section v-if="summary" class="section summary-section">
+        <h2 class="section-title">复制统计</h2>
+        <div class="summary-grid">
+          <div class="summary-stat">
+            <span class="stat-value">{{ summary.dirs_copied }}/{{ summary.dirs_total }}</span>
+            <span class="stat-label">目录</span>
           </div>
-          <div v-if="running" class="log-line log-running">运行中…</div>
+          <div class="summary-stat">
+            <span class="stat-value">{{ summary.files_copied }}/{{ summary.files_total }}</span>
+            <span class="stat-label">文件</span>
+          </div>
+          <div class="summary-stat">
+            <span class="stat-value">{{ summary.bytes_total }}</span>
+            <span class="stat-label">总字节</span>
+          </div>
+          <div class="summary-stat">
+            <span class="stat-value">{{ summary.speed }}</span>
+            <span class="stat-label">速度</span>
+          </div>
         </div>
       </section>
 
-      <!-- 退出码摘要 -->
-      <section v-if="exitCode !== null" class="section summary-section">
-        <h2 class="section-title">执行结果</h2>
+      <!-- 执行结果 -->
+      <section v-if="exitCode !== null" class="section exit-section">
         <div class="summary-bar">
           <span :style="{ color: exitCodeColor(exitCode) }" class="exit-badge">
             {{ exitCodeLabel(exitCode) }}
@@ -347,6 +425,22 @@ function exitCodeColor(code: number): string {
           日志已保存: <code>{{ logPath }}</code>
         </div>
       </section>
+
+      <!-- raw log（可折叠） -->
+      <details v-if="logs.length" class="section raw-log-section" :open="showRawLog" @toggle="showRawLog = ($event.target as HTMLDetailsElement).open">
+        <summary class="raw-log-summary">详细日志 ({{ logs.length }} 行)</summary>
+        <div class="log-scroll" ref="scrollRef">
+          <div
+            v-for="(line, i) in logs"
+            :key="i"
+            :class="['log-line', {
+              'log-error': line.startsWith('[错误]'),
+            }]"
+          >
+            {{ line }}
+          </div>
+        </div>
+      </details>
     </main>
   </div>
 </template>
@@ -624,46 +718,6 @@ body {
   margin-top: 4px;
 }
 
-/* log */
-.log-section {
-  max-height: 400px;
-  display: flex;
-  flex-direction: column;
-}
-
-.log-scroll {
-  flex: 1;
-  overflow-y: auto;
-  max-height: 320px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 8px 12px;
-  font-family: "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
-  font-size: 11px;
-  line-height: 1.6;
-}
-
-.log-line {
-  white-space: pre-wrap;
-  word-break: break-all;
-  color: var(--text);
-}
-
-.log-error {
-  color: var(--danger);
-}
-
-.log-running {
-  color: var(--accent);
-  animation: pulse 1s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 0.4; }
-  50% { opacity: 1; }
-}
-
 .spinner {
   display: inline-block;
   width: 14px;
@@ -708,6 +762,118 @@ body {
   padding: 2px 6px;
   border-radius: 3px;
   word-break: break-all;
+}
+
+.progress-section {
+  text-align: center;
+}
+
+.current-file {
+  font-size: 13px;
+  color: var(--text);
+  margin-bottom: 12px;
+  font-family: "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.progress-bar-track {
+  height: 8px;
+  background: var(--bg);
+  border-radius: 4px;
+  overflow: hidden;
+  margin-bottom: 6px;
+}
+
+.progress-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 4px;
+  transition: width 0.3s ease;
+}
+
+.progress-label {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: -0.03em;
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.summary-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px;
+  background: var(--bg);
+  border-radius: var(--radius);
+}
+
+.stat-value {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+  font-family: "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
+}
+
+.stat-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.exit-section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 20px;
+  margin-bottom: 16px;
+}
+
+.raw-log-section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.raw-log-summary {
+  padding: 12px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.raw-log-summary:hover {
+  color: var(--accent);
+}
+
+.log-scroll {
+  max-height: 320px;
+  overflow-y: auto;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  padding: 8px 12px;
+  font-family: "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.log-line {
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text);
+}
+
+.log-error {
+  color: var(--danger);
 }
 
 .visually-hidden {
