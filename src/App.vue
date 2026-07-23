@@ -413,13 +413,6 @@ function exitCodeColor(code: number): string {
           <div class="progress-meta">
             已完成 <strong>{{ completedCount }}</strong> 个文件
           </div>
-          <div class="current-file-row" v-if="currentFile">
-            <span class="cf-name">{{ currentFile }}</span>
-            <span class="cf-pct">{{ currentPercent }}%</span>
-            <div class="mini-bar-track">
-              <div class="mini-bar-fill" :style="{ width: currentPercent + '%' }"></div>
-            </div>
-          </div>
         </template>
 
         <!-- 统计（完成后） -->
@@ -452,16 +445,11 @@ function exitCodeColor(code: number): string {
           <span class="exit-code">(退出码 {{ exitCode }})</span>
         </div>
 
-        <!-- 日志路径 -->
-        <div v-if="logPath" class="log-path">
-          日志已保存: <code>{{ logPath }}</code>
-        </div>
-
-        <!-- 文件列表（执行中 + 完成后都显示） -->
+        <!-- 文件列表（逆序，最新在上） -->
         <div class="file-list" v-if="fileList.length">
           <div
             v-for="(f, i) in [...fileList].reverse()"
-            :key="fileList.length - 1 - i"
+            :key="f.name"
             :class="['file-row', { 'file-active': i === 0 && running }]"
           >
             <span class="file-status">{{ f.percent >= 100 ? '✓' : '⋅' }}</span>
@@ -477,7 +465,10 @@ function exitCodeColor(code: number): string {
 
       <!-- raw log（可折叠） -->
       <details v-if="logs.length" class="section raw-log-section" :open="showRawLog" @toggle="showRawLog = ($event.target as HTMLDetailsElement).open">
-        <summary class="raw-log-summary">详细日志 ({{ logs.length }} 行)</summary>
+        <summary class="raw-log-summary">
+          详细日志 ({{ logs.length }} 行)
+          <span v-if="logPath" class="log-badge" title="日志文件路径">{{ logPath }}</span>
+        </summary>
         <div class="log-scroll" ref="scrollRef">
           <div
             v-for="(line, i) in logs"
@@ -567,6 +558,8 @@ body {
   letter-spacing: 0.06em;
   color: var(--text-secondary);
   margin-bottom: 12px;
+  display: flex;
+  align-items: center;
 }
 
 /* path */
@@ -764,7 +757,7 @@ body {
 .action-bar {
   display: flex;
   justify-content: flex-end;
-  margin-top: 4px;
+  margin: 4px 0 16px;
 }
 
 .spinner {
@@ -792,19 +785,16 @@ body {
   color: var(--text-secondary);
 }
 
-.log-path {
-  margin-top: 8px;
-  font-size: 12px;
+.log-badge {
+  font-size: 10px;
+  font-weight: 400;
   color: var(--text-secondary);
-}
-
-.log-path code {
-  font-family: "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
-  font-size: 11px;
   background: var(--bg);
-  padding: 2px 6px;
-  border-radius: 3px;
-  word-break: break-all;
+  padding: 2px 8px;
+  border-radius: 4px;
+  margin-left: 8px;
+  font-family: "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
+  cursor: default;
 }
 
 .progress-section {
@@ -832,47 +822,7 @@ body {
   color: var(--text-secondary);
 }
 
-.current-file-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-  padding: 8px 10px;
-  background: var(--accent-light);
-  border-radius: var(--radius);
-}
 
-.cf-name {
-  flex: 1;
-  font-size: 13px;
-  font-family: "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cf-pct {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--accent);
-  width: 3em;
-  text-align: right;
-}
-
-.mini-bar-track {
-  width: 60px;
-  height: 6px;
-  background: var(--bg);
-  border-radius: 3px;
-  overflow: hidden;
-}
-
-.mini-bar-fill {
-  height: 100%;
-  background: var(--accent);
-  border-radius: 3px;
-  transition: width 0.3s ease;
-}
 
 .file-list {
   max-height: 360px;
