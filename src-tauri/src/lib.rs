@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
 #[tauri::command]
-fn run_robocopy(app: AppHandle, args: Vec<String>) -> Result<i32, String> {
+async fn run_robocopy(app: AppHandle, args: Vec<String>) -> Result<(), String> {
     // 日志目录：exe 所在目录下的 logs/
     let exe_dir = std::env::current_exe()
         .map_err(|e| format!("无法获取程序路径: {}", e))?
@@ -31,7 +31,7 @@ fn run_robocopy(app: AppHandle, args: Vec<String>) -> Result<i32, String> {
             .map_err(|e| format!("无法创建日志文件: {}", e))?,
     ));
 
-    // 写文件头：时间 + 命令
+    // 写文件头
     {
         let header = format!(
             "RoboCopyGUI 日志\r\n开始时间: {}\r\n命令: robocopy {}\r\n\r\n",
@@ -42,42 +42,62 @@ fn run_robocopy(app: AppHandle, args: Vec<String>) -> Result<i32, String> {
         f.write_all(header.as_bytes()).ok();
     }
 
-    let mut child = Command::new("robocopy")
-        .args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .stdin(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("无法启动 robocopy: {}", e))?;
+    let app_clone = app.clone();
+    let file_clone = Arc::clone(&file);
 
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-
-    let app_out = app.clone();
-    let file_out = Arc::clone(&file);
+    // 后台线程管理子进程，避免阻塞 Tauri IPC
     std::thread::spawn(move || {
-        pipe_lines(stdout, "robocopy-stdout", &app_out, &file_out);
+        let mut child = match Command::new("robocopy")
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdin(Stdio::null())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = app_clone.emit("robocopy-stderr", format!("无法启动 robocopy: {}", e));
+                let _ = app_clone.emit("robocopy-exit", -1);
+                return;
+            }
+        };
+
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+
+        let a1 = app_clone.clone();
+        let f1 = Arc::clone(&file_clone);
+        std::thread::spawn(move || {
+            pipe_lines(stdout, "robocopy-stdout", &a1, &f1);
+        });
+
+        let a2 = app_clone.clone();
+        let f2 = Arc::clone(&file_clone);
+        std::thread::spawn(move || {
+            pipe_lines(stderr, "robocopy-stderr", &a2, &f2);
+        });
+
+        let status = match child.wait() {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = app_clone.emit("robocopy-stderr", format!("等待 robocopy 结束失败: {}", e));
+                let _ = app_clone.emit("robocopy-exit", -1);
+                return;
+            }
+        };
+
+        let code = status.code().unwrap_or(-1);
+
+        // 写文件尾
+        {
+            let mut f = file_clone.lock().unwrap();
+            let _ = writeln!(f, "\r\n退出码: {} ({})", code, exit_desc(code));
+        }
+
+        let _ = app_clone.emit("robocopy-exit", code);
     });
 
-    let app_err = app.clone();
-    let file_err = Arc::clone(&file);
-    std::thread::spawn(move || {
-        pipe_lines(stderr, "robocopy-stderr", &app_err, &file_err);
-    });
-
-    let status = child
-        .wait()
-        .map_err(|e| format!("等待 robocopy 结束失败: {}", e))?;
-
-    let code = status.code().unwrap_or(-1);
-
-    // 写文件尾：退出码
-    {
-        let mut f = file.lock().unwrap();
-        let _ = writeln!(f, "\r\n退出码: {} ({})", code, exit_desc(code));
-    }
-
-    Ok(code)
+    Ok(())
 }
 
 fn exit_desc(code: i32) -> &'static str {

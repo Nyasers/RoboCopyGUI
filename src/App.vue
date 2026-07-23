@@ -126,6 +126,10 @@ async function execute() {
   const unlistenLogPath = await listen<string>("robocopy-logpath", (ev) => {
     logPath.value = ev.payload;
   });
+  // 监听退出码事件（Rust 后台线程执行完毕后发射）
+  const unlistenExit = await listen<number>("robocopy-exit", (ev) => {
+    exitCode.value = ev.payload;
+  });
 
   try {
     if (srcDir.value === dstDir.value) {
@@ -135,8 +139,8 @@ async function execute() {
     }
 
     const args = buildArgs();
-    const code = await invoke<number>("run_robocopy", { args });
-    exitCode.value = code;
+    // async command 立即返回，退出码通过 robocopy-exit 事件传递
+    await invoke("run_robocopy", { args });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     appendLog(`[错误] ${msg}`);
@@ -145,6 +149,7 @@ async function execute() {
     unlistenStdout();
     unlistenStderr();
     unlistenLogPath();
+    unlistenExit();
     running.value = false;
   }
 }
