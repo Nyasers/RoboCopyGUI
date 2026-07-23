@@ -14,7 +14,7 @@ const retryWait = ref(1);
 const tee = ref(true);
 const noProgress = ref(false);
 const copyAll = ref(false);
-const purge = ref(true);
+const purge = ref(false);
 const removeReadonly = ref(false);
 const restartable = ref(false);
 
