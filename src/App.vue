@@ -88,8 +88,8 @@ function parseSummary(lines: string[]) {
     if (dirs) { s.dirs_total = +dirs[1]; s.dirs_copied = +dirs[2]; continue; }
     const files = l.match(/^\s*文件:\s+(\d+)\s+(\d+)/);
     if (files) { s.files_total = +files[1]; s.files_copied = +files[2]; continue; }
-    const bytes = l.match(/^\s*字节:\s+([\d.]+\s*[a-zA-Z]+)\s+([\d.]+\s*[a-zA-Z]+)/);
-    if (bytes) { s.bytes_total = bytes[1]; continue; }
+    const bytes = l.match(/^\s*字节:\s+([\d.]+\s*[a-zA-Z]*)/);
+    if (bytes) { s.bytes_total = bytes[1].trim() || '0'; continue; }
     const spd = l.match(/^\s*速度:\s+([\d.,]+\s*[\S]+)/);
     if (spd) { s.speed = spd[1]; continue; }
   }
@@ -404,24 +404,60 @@ function exitCodeColor(code: number): string {
         </button>
       </div>
 
-      <!-- 执行中进度 -->
-      <section v-if="running" class="section progress-section">
-        <h2 class="section-title">执行中</h2>
+      <!-- 执行面板（进度 → 统计 → 结果，平滑过渡） -->
+      <section v-if="running || summary || exitCode !== null" class="section progress-section">
+        <h2 class="section-title">{{ running ? '执行中' : '执行结果' }}</h2>
 
-        <div class="progress-meta">
-          已完成 <strong>{{ completedCount }}</strong> 个文件
-        </div>
-
-        <!-- 当前文件 -->
-        <div class="current-file-row" v-if="currentFile">
-          <span class="cf-name">{{ currentFile }}</span>
-          <span class="cf-pct">{{ currentPercent }}%</span>
-          <div class="mini-bar-track">
-            <div class="mini-bar-fill" :style="{ width: currentPercent + '%' }"></div>
+        <!-- 进度（执行中） -->
+        <template v-if="running">
+          <div class="progress-meta">
+            已完成 <strong>{{ completedCount }}</strong> 个文件
           </div>
+          <div class="current-file-row" v-if="currentFile">
+            <span class="cf-name">{{ currentFile }}</span>
+            <span class="cf-pct">{{ currentPercent }}%</span>
+            <div class="mini-bar-track">
+              <div class="mini-bar-fill" :style="{ width: currentPercent + '%' }"></div>
+            </div>
+          </div>
+        </template>
+
+        <!-- 统计（完成后） -->
+        <template v-if="summary">
+          <div class="summary-grid">
+            <div class="summary-stat">
+              <span class="stat-value">{{ summary.dirs_copied }}/{{ summary.dirs_total }}</span>
+              <span class="stat-label">目录</span>
+            </div>
+            <div class="summary-stat">
+              <span class="stat-value">{{ summary.files_copied }}/{{ summary.files_total }}</span>
+              <span class="stat-label">文件</span>
+            </div>
+            <div class="summary-stat">
+              <span class="stat-value">{{ summary.bytes_total }}</span>
+              <span class="stat-label">总字节</span>
+            </div>
+            <div class="summary-stat">
+              <span class="stat-value">{{ summary.speed || '—' }}</span>
+              <span class="stat-label">速度</span>
+            </div>
+          </div>
+        </template>
+
+        <!-- 退出码 -->
+        <div v-if="exitCode !== null" class="exit-bar">
+          <span :style="{ color: exitCodeColor(exitCode) }" class="exit-badge">
+            {{ exitCodeLabel(exitCode) }}
+          </span>
+          <span class="exit-code">(退出码 {{ exitCode }})</span>
         </div>
 
-        <!-- 文件列表（逆序，最新在上） -->
+        <!-- 日志路径 -->
+        <div v-if="logPath" class="log-path">
+          日志已保存: <code>{{ logPath }}</code>
+        </div>
+
+        <!-- 文件列表（执行中 + 完成后都显示） -->
         <div class="file-list" v-if="fileList.length">
           <div
             v-for="(f, i) in [...fileList].reverse()"
@@ -436,42 +472,6 @@ function exitCodeColor(code: number): string {
             </div>
             <span class="file-pct">{{ f.percent }}%</span>
           </div>
-        </div>
-      </section>
-
-      <!-- 统计面板 -->
-      <section v-if="summary" class="section summary-section">
-        <h2 class="section-title">复制统计</h2>
-        <div class="summary-grid">
-          <div class="summary-stat">
-            <span class="stat-value">{{ summary.dirs_copied }}/{{ summary.dirs_total }}</span>
-            <span class="stat-label">目录</span>
-          </div>
-          <div class="summary-stat">
-            <span class="stat-value">{{ summary.files_copied }}/{{ summary.files_total }}</span>
-            <span class="stat-label">文件</span>
-          </div>
-          <div class="summary-stat">
-            <span class="stat-value">{{ summary.bytes_total }}</span>
-            <span class="stat-label">总字节</span>
-          </div>
-          <div class="summary-stat">
-            <span class="stat-value">{{ summary.speed }}</span>
-            <span class="stat-label">速度</span>
-          </div>
-        </div>
-      </section>
-
-      <!-- 执行结果 -->
-      <section v-if="exitCode !== null" class="section exit-section">
-        <div class="summary-bar">
-          <span :style="{ color: exitCodeColor(exitCode) }" class="exit-badge">
-            {{ exitCodeLabel(exitCode) }}
-          </span>
-          <span class="exit-code">(退出码 {{ exitCode }})</span>
-        </div>
-        <div v-if="logPath" class="log-path">
-          日志已保存: <code>{{ logPath }}</code>
         </div>
       </section>
 
@@ -782,12 +782,6 @@ body {
 }
 
 /* summary */
-.summary-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .exit-badge {
   font-size: 14px;
   font-weight: 600;
@@ -814,10 +808,6 @@ body {
 }
 
 .progress-section {
-}
-
-.progress-overall {
-  margin-bottom: 16px;
 }
 
 .progress-bar-track {
@@ -885,6 +875,8 @@ body {
 }
 
 .file-list {
+  max-height: 360px;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -978,12 +970,14 @@ body {
   margin-top: 2px;
 }
 
-.exit-section {
-  background: var(--surface);
-  border: 1px solid var(--border);
+.exit-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: var(--bg);
   border-radius: var(--radius);
-  padding: 16px 20px;
-  margin-bottom: 16px;
 }
 
 .raw-log-section {

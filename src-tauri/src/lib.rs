@@ -47,13 +47,17 @@ async fn run_robocopy(app: AppHandle, args: Vec<String>) -> Result<(), String> {
 
     // 后台线程管理子进程，避免阻塞 Tauri IPC
     std::thread::spawn(move || {
-        let mut child = match Command::new("robocopy")
-            .args(&args)
+        let mut cmd = Command::new("robocopy");
+        cmd.args(&args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .stdin(Stdio::null())
-            .spawn()
+            .stdin(Stdio::null());
+        #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
                 let _ = app_clone.emit("robocopy-stderr", format!("无法启动 robocopy: {}", e));
