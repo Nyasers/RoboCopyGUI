@@ -51,13 +51,6 @@ const completedCount = computed(() =>
   fileList.value.filter((f) => f.percent >= 100).length
 );
 
-const overallPercent = computed(() => {
-  const n = fileList.value.length;
-  if (n === 0) return 0;
-  const sum = fileList.value.reduce((a, f) => a + f.percent, 0);
-  return Math.round(sum / n);
-});
-
 function parseLine(line: string) {
   // 文件行: "新文件 349681	authlib-injector-1.2.8.jar"
   const fileMatch = line.match(/^\s*新文件\s+([\d.]+)\s*([BkKmMgGtT]?)\s+(.+)$/);
@@ -65,6 +58,9 @@ function parseLine(line: string) {
     const size = fileMatch[1] + ' ' + fileMatch[2];
     const name = fileMatch[3];
     currentFile.value = name;
+    // 上一个文件在新文件开始时自动标记完成（防丢 100% 行）
+    const prev = fileList.value[fileList.value.length - 1];
+    if (prev && prev.percent < 100) prev.percent = 100;
     fileList.value.push({ name, size, percent: 0 });
   }
 
@@ -218,6 +214,9 @@ async function execute() {
   // 退出码事件——进程结束，清理监听器
   const unlistenExit = await listen<number>("robocopy-exit", (ev) => {
     exitCode.value = ev.payload;
+    // 最后一个文件标记完成
+    const last = fileList.value[fileList.value.length - 1];
+    if (last && last.percent < 100) last.percent = 100;
     parseSummary(logs.value);
     cleanup([unlistenStdout, unlistenStderr, unlistenLogPath, unlistenExit]);
     running.value = false;
@@ -409,15 +408,8 @@ function exitCodeColor(code: number): string {
       <section v-if="running" class="section progress-section">
         <h2 class="section-title">执行中</h2>
 
-        <!-- 总体进度 -->
-        <div class="progress-overall">
-          <div class="progress-bar-track">
-            <div class="progress-bar-fill" :style="{ width: overallPercent + '%' }"></div>
-          </div>
-          <div class="progress-meta">
-            <span>已完成 {{ completedCount }} 个文件</span>
-            <span>{{ overallPercent }}%</span>
-          </div>
+        <div class="progress-meta">
+          已完成 <strong>{{ completedCount }}</strong> 个文件
         </div>
 
         <!-- 当前文件 -->
@@ -429,12 +421,12 @@ function exitCodeColor(code: number): string {
           </div>
         </div>
 
-        <!-- 文件列表 -->
+        <!-- 文件列表（逆序，最新在上） -->
         <div class="file-list" v-if="fileList.length">
           <div
-            v-for="(f, i) in fileList.slice(-50)"
-            :key="i"
-            :class="['file-row', { 'file-active': i === fileList.length - 1 && running }]"
+            v-for="(f, i) in [...fileList].reverse()"
+            :key="fileList.length - 1 - i"
+            :class="['file-row', { 'file-active': i === 0 && running }]"
           >
             <span class="file-status">{{ f.percent >= 100 ? '✓' : '⋅' }}</span>
             <span class="file-name">{{ f.name }}</span>
@@ -893,8 +885,6 @@ body {
 }
 
 .file-list {
-  max-height: 280px;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
