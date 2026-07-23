@@ -11,7 +11,6 @@ const dstDir = ref("");
 const mode = ref<RoboMode>("copy");
 const retries = ref(3);
 const retryWait = ref(1);
-const tee = ref(true);
 const noProgress = ref(false);
 const copyAll = ref(false);
 const purge = ref(false);
@@ -69,7 +68,6 @@ const commandLine = computed(() => {
   if (restartable.value) parts.push("/ZB");
   if (retries.value > 0) parts.push(`/R:${retries.value}`);
   if (retryWait.value > 0) parts.push(`/W:${retryWait.value}`);
-  if (tee.value) parts.push("/TEE");
   if (noProgress.value) parts.push("/NP");
 
   return parts.join(" ");
@@ -101,7 +99,6 @@ function buildArgs(): string[] {
   if (restartable.value) args.push("/ZB");
   if (retries.value > 0) { args.push("/R:" + retries.value); }
   if (retryWait.value > 0) { args.push("/W:" + retryWait.value); }
-  if (tee.value) args.push("/TEE");
   if (noProgress.value) args.push("/NP");
 
   return args;
@@ -268,10 +265,7 @@ function exitCodeColor(code: number): string {
             <input type="checkbox" v-model="restartable" />
             <span class="param-label">可中断模式 (/ZB)</span>
           </label>
-          <label class="param-item">
-            <input type="checkbox" v-model="tee" />
-            <span class="param-label">同时输出到控制台 (/TEE)</span>
-          </label>
+
           <label class="param-item">
             <input type="checkbox" v-model="noProgress" />
             <span class="param-label">隐藏进度 (/NP)</span>
