@@ -11,11 +11,9 @@ const dstDir = ref("");
 const mode = ref<RoboMode>("copy");
 const retries = ref(3);
 const retryWait = ref(1);
-const noProgress = ref(false);
 const copyAll = ref(false);
 const purge = ref(false);
 const removeReadonly = ref(false);
-const restartable = ref(false);
 
 // execution state
 const running = ref(false);
@@ -65,11 +63,8 @@ const commandLine = computed(() => {
   if (copyAll.value) parts.push("/COPYALL");
   if (purge.value) parts.push("/PURGE");
   if (removeReadonly.value) parts.push("/A-:R");
-  if (restartable.value) parts.push("/ZB");
   if (retries.value > 0) parts.push(`/R:${retries.value}`);
   if (retryWait.value > 0) parts.push(`/W:${retryWait.value}`);
-  if (noProgress.value) parts.push("/NP");
-
   return parts.join(" ");
 });
 
@@ -96,11 +91,8 @@ function buildArgs(): string[] {
   if (copyAll.value) args.push("/COPYALL");
   if (purge.value) args.push("/PURGE");
   if (removeReadonly.value) args.push("/A-:R");
-  if (restartable.value) args.push("/ZB");
   if (retries.value > 0) { args.push("/R:" + retries.value); }
   if (retryWait.value > 0) { args.push("/W:" + retryWait.value); }
-  if (noProgress.value) args.push("/NP");
-
   return args;
 }
 
@@ -261,15 +253,7 @@ function exitCodeColor(code: number): string {
             <input type="checkbox" v-model="removeReadonly" />
             <span class="param-label">移除只读属性 (/A-:R)</span>
           </label>
-          <label class="param-item">
-            <input type="checkbox" v-model="restartable" />
-            <span class="param-label">可中断模式 (/ZB)</span>
-          </label>
 
-          <label class="param-item">
-            <input type="checkbox" v-model="noProgress" />
-            <span class="param-label">隐藏进度 (/NP)</span>
-          </label>
         </div>
         <div class="params-num-row">
           <label class="num-item">
