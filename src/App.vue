@@ -26,6 +26,7 @@ const scrollRef = ref<HTMLElement | null>(null);
 // 事件缓冲区：防日志涌入导致 UI 卡顿
 const _lineBuf: string[] = [];
 let _rafId: number | null = null;
+let _unlisteners: (() => void)[] = [];
 
 function flushBuf() {
   _rafId = null;
@@ -216,22 +217,27 @@ async function execute() {
   currentPercent.value = 0;
   showRawLog.value = false;
 
+  _unlisteners = [];
+
   // 事件监听器（Rust 侧按批聚合，前端拆分处理）
   const unlistenStdout = await listen<string>("robocopy-stdout", (ev) => {
-    const lines = ev.payload.split('\n');
-    for (const line of lines) {
+    for (const line of ev.payload.split('\n')) {
       appendLog(line);
-      parseLine(line);
     }
   });
+  _unlisteners.push(unlistenStdout);
+
   const unlistenStderr = await listen<string>("robocopy-stderr", (ev) => {
     for (const line of ev.payload.split('\n')) {
       appendLog(line);
     }
   });
+  _unlisteners.push(unlistenStderr);
+
   const unlistenLogPath = await listen<string>("robocopy-logpath", (ev) => {
     logPath.value = ev.payload;
   });
+  _unlisteners.push(unlistenLogPath);
 
   // 退出码事件——进程结束，清理监听器
   const unlistenExit = await listen<number>("robocopy-exit", (ev) => {
@@ -243,14 +249,17 @@ async function execute() {
     const last = fileList.value[fileList.value.length - 1];
     if (last && last.percent < 100) last.percent = 100;
     parseSummary(logs.value);
+    _unlisteners = [];
     cleanup([unlistenStdout, unlistenStderr, unlistenLogPath, unlistenExit]);
     running.value = false;
   });
+  _unlisteners.push(unlistenExit);
 
   try {
     if (srcDir.value === dstDir.value) {
       appendLog("[错误] 源目录和目标目录不能相同");
       exitCode.value = 16;
+      _unlisteners = [];
       cleanup([unlistenStdout, unlistenStderr, unlistenLogPath, unlistenExit]);
       running.value = false;
       return;
@@ -263,6 +272,7 @@ async function execute() {
     const msg = err instanceof Error ? err.message : String(err);
     appendLog(`[错误] ${msg}`);
     exitCode.value = -1;
+    _unlisteners = [];
     cleanup([unlistenStdout, unlistenStderr, unlistenLogPath, unlistenExit]);
     running.value = false;
   }

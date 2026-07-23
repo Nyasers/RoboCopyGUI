@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Capability for the main window","local":true,"windows":["main"],"permissions":["core:default","dialog:default","dialog:allow-open","shell:default",{"identifier":"shell:allow-execute","allow":[{"args":true,"cmd":"robocopy","name":"robocopy"}]},{"identifier":"shell:allow-spawn","allow":[{"args":true,"cmd":"robocopy","name":"robocopy"}]}]}}
+{"default":{"identifier":"default","description":"Capability for the main window","local":true,"windows":["main"],"permissions":["core:default","dialog:default","dialog:allow-open"]}}
