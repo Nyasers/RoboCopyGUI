@@ -39,18 +39,42 @@ interface RoboSummary {
 
 const summary = ref<RoboSummary | null>(null);
 
-function parseLine(line: string) {
-  // 文件行: "新文件 xxx.jar"
-  const fileMatch = line.match(/^\s*新文件\s+[\d.]+\s*[BkKmMgGtT]?\s+(.+)$/);
-  if (fileMatch) {
-    currentFile.value = fileMatch[1].trim();
-  }
-  // 目录行只更新路径不重置文件名
+interface FileEntry {
+  name: string;
+  size: string;
+  percent: number;
+}
 
-  // 百分比行: " 16.0%" 或 "100%"
+const fileList = ref<FileEntry[]>([]);
+
+const completedCount = computed(() =>
+  fileList.value.filter((f) => f.percent >= 100).length
+);
+
+const overallPercent = computed(() => {
+  const n = fileList.value.length;
+  if (n === 0) return 0;
+  const sum = fileList.value.reduce((a, f) => a + f.percent, 0);
+  return Math.round(sum / n);
+});
+
+function parseLine(line: string) {
+  // 文件行: "新文件 349681	authlib-injector-1.2.8.jar"
+  const fileMatch = line.match(/^\s*新文件\s+([\d.]+)\s*([BkKmMgGtT]?)\s+(.+)$/);
+  if (fileMatch) {
+    const size = fileMatch[1] + ' ' + fileMatch[2];
+    const name = fileMatch[3];
+    currentFile.value = name;
+    fileList.value.push({ name, size, percent: 0 });
+  }
+
+  // 百分比行
   const pctMatch = line.match(/^\s*(\d{1,3}(?:\.\d)?)%\s*$/);
-  if (pctMatch) {
-    currentPercent.value = parseFloat(pctMatch[1]);
+  if (pctMatch && fileList.value.length > 0) {
+    const pct = parseFloat(pctMatch[1]);
+    currentPercent.value = pct;
+    const last = fileList.value[fileList.value.length - 1];
+    if (pct > last.percent) last.percent = pct;
   }
 }
 
@@ -174,6 +198,7 @@ async function execute() {
   logs.value = [];
 
   summary.value = null;
+  fileList.value = [];
   currentFile.value = "";
   currentPercent.value = 0;
   showRawLog.value = false;
@@ -380,14 +405,46 @@ function exitCodeColor(code: number): string {
         </button>
       </div>
 
-      <!-- 进度显示 -->
+      <!-- 执行中进度 -->
       <section v-if="running" class="section progress-section">
         <h2 class="section-title">执行中</h2>
-        <div class="current-file" v-if="currentFile">{{ currentFile }}</div>
-        <div class="progress-bar-track">
-          <div class="progress-bar-fill" :style="{ width: currentPercent + '%' }"></div>
+
+        <!-- 总体进度 -->
+        <div class="progress-overall">
+          <div class="progress-bar-track">
+            <div class="progress-bar-fill" :style="{ width: overallPercent + '%' }"></div>
+          </div>
+          <div class="progress-meta">
+            <span>已完成 {{ completedCount }} 个文件</span>
+            <span>{{ overallPercent }}%</span>
+          </div>
         </div>
-        <div class="progress-label">{{ currentPercent }}%</div>
+
+        <!-- 当前文件 -->
+        <div class="current-file-row" v-if="currentFile">
+          <span class="cf-name">{{ currentFile }}</span>
+          <span class="cf-pct">{{ currentPercent }}%</span>
+          <div class="mini-bar-track">
+            <div class="mini-bar-fill" :style="{ width: currentPercent + '%' }"></div>
+          </div>
+        </div>
+
+        <!-- 文件列表 -->
+        <div class="file-list" v-if="fileList.length">
+          <div
+            v-for="(f, i) in fileList.slice(-50)"
+            :key="i"
+            :class="['file-row', { 'file-active': i === fileList.length - 1 && running }]"
+          >
+            <span class="file-status">{{ f.percent >= 100 ? '✓' : '⋅' }}</span>
+            <span class="file-name">{{ f.name }}</span>
+            <span class="file-size">{{ f.size }}</span>
+            <div class="file-bar-track">
+              <div class="file-bar-fill" :style="{ width: f.percent + '%' }"></div>
+            </div>
+            <span class="file-pct">{{ f.percent }}%</span>
+          </div>
+        </div>
       </section>
 
       <!-- 统计面板 -->
@@ -765,39 +822,142 @@ body {
 }
 
 .progress-section {
-  text-align: center;
 }
 
-.current-file {
-  font-size: 13px;
-  color: var(--text);
+.progress-overall {
+  margin-bottom: 16px;
+}
+
+.progress-bar-track {
+  height: 10px;
+  background: var(--bg);
+  border-radius: 5px;
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+
+.progress-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 5px;
+  transition: width 0.4s ease;
+}
+
+.progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.current-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 12px;
+  padding: 8px 10px;
+  background: var(--accent-light);
+  border-radius: var(--radius);
+}
+
+.cf-name {
+  flex: 1;
+  font-size: 13px;
   font-family: "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.progress-bar-track {
-  height: 8px;
-  background: var(--bg);
-  border-radius: 4px;
-  overflow: hidden;
-  margin-bottom: 6px;
+.cf-pct {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  width: 3em;
+  text-align: right;
 }
 
-.progress-bar-fill {
+.mini-bar-track {
+  width: 60px;
+  height: 6px;
+  background: var(--bg);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.mini-bar-fill {
   height: 100%;
   background: var(--accent);
-  border-radius: 4px;
+  border-radius: 3px;
   transition: width 0.3s ease;
 }
 
-.progress-label {
-  font-size: 24px;
+.file-list {
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.file-row:hover {
+  background: var(--bg);
+}
+
+.file-active {
+  background: var(--accent-light);
+}
+
+.file-status {
+  width: 12px;
+  color: var(--success);
   font-weight: 700;
-  color: var(--accent);
-  letter-spacing: -0.03em;
+}
+
+.file-name {
+  flex: 1;
+  font-family: "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-size {
+  width: 7ch;
+  color: var(--text-secondary);
+  text-align: right;
+}
+
+.file-bar-track {
+  width: 48px;
+  height: 4px;
+  background: var(--bg);
+  border-radius: 2px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.file-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 2px;
+  transition: width 0.3s ease;
+}
+
+.file-pct {
+  width: 3.5em;
+  text-align: right;
+  color: var(--text-secondary);
+  font-size: 11px;
 }
 
 .summary-grid {
