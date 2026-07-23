@@ -1,9 +1,47 @@
-use std::io::{BufReader, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
 #[tauri::command]
 fn run_robocopy(app: AppHandle, args: Vec<String>) -> Result<i32, String> {
+    // 日志目录：exe 所在目录下的 logs/
+    let exe_dir = std::env::current_exe()
+        .map_err(|e| format!("无法获取程序路径: {}", e))?
+        .parent()
+        .ok_or_else(|| "无法获取程序目录".to_string())?
+        .to_path_buf();
+
+    let log_dir = exe_dir.join("logs");
+    fs::create_dir_all(&log_dir).map_err(|e| format!("无法创建日志目录: {}", e))?;
+
+    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let log_path = log_dir.join(format!("robocopy-{}.log", ts));
+    let log_path_str = log_path.to_string_lossy().to_string();
+
+    // 通知前端日志路径
+    let _ = app.emit("robocopy-logpath", &log_path_str);
+
+    let file = Arc::new(Mutex::new(
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .map_err(|e| format!("无法创建日志文件: {}", e))?,
+    ));
+
+    // 写文件头：时间 + 命令
+    {
+        let header = format!(
+            "RoboCopyGUI 日志\r\n开始时间: {}\r\n命令: robocopy {}\r\n\r\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            args.join(" ")
+        );
+        let mut f = file.lock().unwrap();
+        f.write_all(header.as_bytes()).ok();
+    }
+
     let mut child = Command::new("robocopy")
         .args(&args)
         .stdout(Stdio::piped())
@@ -16,43 +54,79 @@ fn run_robocopy(app: AppHandle, args: Vec<String>) -> Result<i32, String> {
     let stderr = child.stderr.take().unwrap();
 
     let app_out = app.clone();
+    let file_out = Arc::clone(&file);
     std::thread::spawn(move || {
-        pipe_lines(stdout, "robocopy-stdout", &app_out);
+        pipe_lines(stdout, "robocopy-stdout", &app_out, &file_out);
     });
 
     let app_err = app.clone();
+    let file_err = Arc::clone(&file);
     std::thread::spawn(move || {
-        pipe_lines(stderr, "robocopy-stderr", &app_err);
+        pipe_lines(stderr, "robocopy-stderr", &app_err, &file_err);
     });
 
     let status = child
         .wait()
         .map_err(|e| format!("等待 robocopy 结束失败: {}", e))?;
 
-    Ok(status.code().unwrap_or(-1))
+    let code = status.code().unwrap_or(-1);
+
+    // 写文件尾：退出码
+    {
+        let mut f = file.lock().unwrap();
+        let _ = writeln!(f, "\r\n退出码: {} ({})", code, exit_desc(code));
+    }
+
+    Ok(code)
 }
 
-/// 逐字节读取管道，按行用 GBK 解码并发射为 Tauri 事件
-fn pipe_lines<R: Read + Send + 'static>(reader: R, event: &str, app: &AppHandle) {
+fn exit_desc(code: i32) -> &'static str {
+    match code {
+        0 => "无文件复制",
+        1 => "复制成功",
+        2 => "有额外文件",
+        3 => "复制成功 + 额外文件",
+        4 => "有文件不匹配",
+        5 => "复制成功 + 不匹配",
+        6 => "额外文件 + 不匹配",
+        7 => "全部成功",
+        8 => "部分失败",
+        _ => "严重错误",
+    }
+}
+
+fn pipe_lines<R: Read + Send + 'static>(
+    reader: R,
+    event: &str,
+    app: &AppHandle,
+    file: &Arc<Mutex<File>>,
+) {
     let mut buf = Vec::new();
     for byte in BufReader::new(reader).bytes().flatten() {
         buf.push(byte);
         if byte == b'\n' {
-            emit_line(&buf, event, app);
+            emit_line(&buf, event, app, file);
             buf.clear();
         }
     }
     if !buf.is_empty() {
-        emit_line(&buf, event, app);
+        emit_line(&buf, event, app, file);
     }
 }
 
-fn emit_line(raw: &[u8], event: &str, app: &AppHandle) {
-    // GBK 解码，fallback 到 replacement 字符
+fn emit_line(
+    raw: &[u8],
+    event: &str,
+    app: &AppHandle,
+    file: &Arc<Mutex<File>>,
+) {
     let (decoded, _, _) = encoding_rs::GBK.decode(raw);
     let line = decoded.trim_end_matches('\r').trim_end_matches('\n');
     if !line.is_empty() {
         let _ = app.emit(event, line);
+        if let Ok(mut f) = file.lock() {
+            let _ = writeln!(f, "{}", line);
+        }
     }
 }
 

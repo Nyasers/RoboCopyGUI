@@ -20,6 +20,7 @@ const restartable = ref(false);
 const running = ref(false);
 const logs = ref<string[]>([]);
 const exitCode = ref<number | null>(null);
+const logPath = ref<string | null>(null);
 const scrollRef = ref<HTMLElement | null>(null);
 
 async function pickDir(label: string): Promise<string> {
@@ -115,12 +116,15 @@ async function execute() {
   exitCode.value = null;
   logs.value = [];
 
-  // 注册事件监听器（Rust 侧通过 GBK 解码后发射事件）
+  // 注册事件监听器
   const unlistenStdout = await listen<string>("robocopy-stdout", (ev) => {
     appendLog(ev.payload);
   });
   const unlistenStderr = await listen<string>("robocopy-stderr", (ev) => {
     appendLog(ev.payload);
+  });
+  const unlistenLogPath = await listen<string>("robocopy-logpath", (ev) => {
+    logPath.value = ev.payload;
   });
 
   try {
@@ -140,6 +144,7 @@ async function execute() {
   } finally {
     unlistenStdout();
     unlistenStderr();
+    unlistenLogPath();
     running.value = false;
   }
 }
@@ -332,6 +337,9 @@ function exitCodeColor(code: number): string {
             {{ exitCodeLabel(exitCode) }}
           </span>
           <span class="exit-code">(退出码 {{ exitCode }})</span>
+        </div>
+        <div v-if="logPath" class="log-path">
+          日志已保存: <code>{{ logPath }}</code>
         </div>
       </section>
     </main>
@@ -680,6 +688,21 @@ body {
 .exit-code {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.log-path {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.log-path code {
+  font-family: "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
+  font-size: 11px;
+  background: var(--bg);
+  padding: 2px 6px;
+  border-radius: 3px;
+  word-break: break-all;
 }
 
 .visually-hidden {
