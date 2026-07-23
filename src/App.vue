@@ -23,6 +23,32 @@ const exitCode = ref<number | null>(null);
 const logPath = ref<string | null>(null);
 const scrollRef = ref<HTMLElement | null>(null);
 
+// 事件缓冲区：防日志涌入导致 UI 卡顿
+const _lineBuf: string[] = [];
+let _rafId: number | null = null;
+
+function flushBuf() {
+  _rafId = null;
+  if (_lineBuf.length === 0) return;
+  const batch = _lineBuf.splice(0);
+  for (const line of batch) {
+    logs.value.push(line);
+    parseLine(line);
+  }
+  nextTick(() => {
+    if (scrollRef.value) {
+      scrollRef.value.scrollTop = scrollRef.value.scrollHeight;
+    }
+  });
+}
+
+function appendLog(line: string) {
+  _lineBuf.push(line);
+  if (!_rafId) {
+    _rafId = requestAnimationFrame(flushBuf);
+  }
+}
+
 // enhanced UI state
 const currentFile = ref("");
 const currentPercent = ref(0);
@@ -173,15 +199,6 @@ function buildArgs(): string[] {
   return args;
 }
 
-function appendLog(line: string) {
-  logs.value.push(line);
-  nextTick(() => {
-    if (scrollRef.value) {
-      scrollRef.value.scrollTop = scrollRef.value.scrollHeight;
-    }
-  });
-}
-
 function cleanup(listeners: (() => void)[]) {
   listeners.forEach((fn) => fn());
 }
@@ -199,13 +216,18 @@ async function execute() {
   currentPercent.value = 0;
   showRawLog.value = false;
 
-  // 注册事件监听器
+  // 事件监听器（Rust 侧按批聚合，前端拆分处理）
   const unlistenStdout = await listen<string>("robocopy-stdout", (ev) => {
-    appendLog(ev.payload);
-    parseLine(ev.payload);
+    const lines = ev.payload.split('\n');
+    for (const line of lines) {
+      appendLog(line);
+      parseLine(line);
+    }
   });
   const unlistenStderr = await listen<string>("robocopy-stderr", (ev) => {
-    appendLog(ev.payload);
+    for (const line of ev.payload.split('\n')) {
+      appendLog(line);
+    }
   });
   const unlistenLogPath = await listen<string>("robocopy-logpath", (ev) => {
     logPath.value = ev.payload;
@@ -213,6 +235,9 @@ async function execute() {
 
   // 退出码事件——进程结束，清理监听器
   const unlistenExit = await listen<number>("robocopy-exit", (ev) => {
+    // 刷干净缓冲区，确保所有日志已处理
+    if (_rafId !== null) cancelAnimationFrame(_rafId);
+    flushBuf();
     exitCode.value = ev.payload;
     // 最后一个文件标记完成
     const last = fileList.value[fileList.value.length - 1];

@@ -71,13 +71,13 @@ async fn run_robocopy(app: AppHandle, args: Vec<String>) -> Result<(), String> {
 
         let a1 = app_clone.clone();
         let f1 = Arc::clone(&file_clone);
-        std::thread::spawn(move || {
+        let h1 = std::thread::spawn(move || {
             pipe_lines(stdout, "robocopy-stdout", &a1, &f1);
         });
 
         let a2 = app_clone.clone();
         let f2 = Arc::clone(&file_clone);
-        std::thread::spawn(move || {
+        let h2 = std::thread::spawn(move || {
             pipe_lines(stderr, "robocopy-stderr", &a2, &f2);
         });
 
@@ -91,6 +91,10 @@ async fn run_robocopy(app: AppHandle, args: Vec<String>) -> Result<(), String> {
         };
 
         let code = status.code().unwrap_or(-1);
+
+        // 等待管道读取线程全部结束，确保进度数据已发完
+        h1.join().ok();
+        h2.join().ok();
 
         // 写文件尾
         {
@@ -125,36 +129,45 @@ fn pipe_lines<R: Read + Send + 'static>(
     app: &AppHandle,
     file: &Arc<Mutex<File>>,
 ) {
+    let mut batch = Vec::new();
     let mut buf = Vec::new();
     for byte in BufReader::new(reader).bytes().flatten() {
         if byte == b'\r' || byte == b'\n' {
             if !buf.is_empty() {
-                emit_line(&buf, event, app, file);
-                buf.clear();
+                flush_line(&mut buf, &mut batch, file);
             }
         } else {
             buf.push(byte);
         }
+        // 每攒够 30 行发一批
+        if batch.len() >= 30 {
+            emit_batch(&batch, event, app);
+            batch.clear();
+        }
     }
     if !buf.is_empty() {
-        emit_line(&buf, event, app, file);
+        flush_line(&mut buf, &mut batch, file);
+    }
+    if !batch.is_empty() {
+        emit_batch(&batch, event, app);
     }
 }
 
-fn emit_line(
-    raw: &[u8],
-    event: &str,
-    app: &AppHandle,
-    file: &Arc<Mutex<File>>,
-) {
-    let (decoded, _, _) = encoding_rs::GBK.decode(raw);
-    let line = decoded.trim_end_matches('\r').trim_end_matches('\n');
+fn flush_line(buf: &mut Vec<u8>, batch: &mut Vec<String>, file: &Arc<Mutex<File>>) {
+    let (decoded, _, _) = encoding_rs::GBK.decode(buf);
+    let line = decoded.trim_end_matches('\r').trim_end_matches('\n').to_string();
     if !line.is_empty() {
-        let _ = app.emit(event, line);
         if let Ok(mut f) = file.lock() {
             let _ = writeln!(f, "{}", line);
         }
+        batch.push(line);
     }
+    buf.clear();
+}
+
+fn emit_batch(batch: &[String], event: &str, app: &AppHandle) {
+    let payload = batch.join("\n");
+    let _ = app.emit(event, &payload);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
